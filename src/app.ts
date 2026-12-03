@@ -12,6 +12,7 @@ import { createFeatureFlagAdminRouter } from "./routes/admin/featureFlags.js";
 import { createPolicyRouter } from "./routes/policy.js";
 import { createAnalyticsRouter } from "./routes/analytics.js";
 import { createPayoutsRouter } from "./routes/payouts.js";
+import { createSnapshotRouter } from "./routes/snapshot.js";
 import { AnalyticsService } from "./services/analytics/service.js";
 import { BondService, BondStore } from "./services/bond/index.js";
 import { createBondRouter } from "./routes/bond.js";
@@ -28,6 +29,10 @@ import {
   compressionMetricsMiddleware,
 } from "./middleware/compression.js";
 import { metricsMiddleware, register } from "./middleware/metrics.js";
+import {
+  jsonBodyParser,
+  requestSizeLimitErrorHandler,
+} from "./middleware/requestSizeLimit.js";
 import { createWsSubscriptionServer } from "./routes/ws.js";
 
 const app = express();
@@ -60,15 +65,28 @@ const rateLimitMiddleware = createRateLimitMiddleware(rateLimitConfig);
 
 app.use(requestIdMiddleware);
 
-app.get("/metrics", async (_req, res) => {
-  res.set("Content-Type", register.contentType);
-  res.end(await register.metrics());
-});
+const metricsCidrs = process.env.METRICS_ALLOWED_CIDRS
+  ?.split(',')
+  .map(s => s.trim())
+  .filter(Boolean);
+
+if (metricsCidrs?.length) {
+  app.get("/metrics", createCidrWhitelistMiddleware(metricsCidrs), async (_req, res) => {
+    res.set("Content-Type", register.contentType);
+    res.end(await register.metrics());
+  });
+} else {
+  app.get("/metrics", async (_req, res) => {
+    res.set("Content-Type", register.contentType);
+    res.end(await register.metrics());
+  });
+}
 
 app.use(metricsMiddleware);
 app.use(compressionMetricsMiddleware);
 app.use(compressionMiddleware);
-app.use(express.json());
+app.use(jsonBodyParser);
+app.use(requestSizeLimitErrorHandler);
 app.use(tenantContextMiddleware);
 
 app.use("/.well-known/jwks.json", createJwksRouter());
@@ -113,6 +131,8 @@ const analyticsService = process.env.DATABASE_URL
 app.use("/api/analytics", createAnalyticsRouter(analyticsService));
 
 app.use("/api/payouts", createPayoutsRouter());
+
+app.use("/api/snapshot", createSnapshotRouter({ healthProbes: healthProbes, analyticsService }));
 
 app.use(errorHandler);
 
